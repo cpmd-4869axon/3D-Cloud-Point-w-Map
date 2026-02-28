@@ -2,77 +2,46 @@
 <html>
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>GPS Cloud Mapper</title>
+    <title>GPS MS-LOGGER</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <style>
         body { font-family: monospace; background: #000; color: #0f0; padding: 0; margin: 0; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
         #header { background: #1a1a1a; padding: 15px; border-bottom: 2px solid #0f0; display: flex; justify-content: space-between; align-items: center; z-index: 1000; }
-        
-        /* Map Container */
         #map { flex: 1; width: 100%; background: #111; }
-
-        /* Status UI */
         .signal { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #333; margin-right: 8px; }
-        .active .signal { background: #0f0; box-shadow: 0 0 10px #0f0; animation: blink 1s infinite; }
-        
-        #console { height: 100px; background: #050505; border-top: 1px solid #333; padding: 10px; overflow-y: auto; font-size: 11px; color: #aaa; z-index: 1000; }
-        
-        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 15px; background: #1a1a1a; z-index: 1000; }
+        .active .signal { background: #0f0; box-shadow: 0 0 10px #0f0; animation: blink 0.5s infinite; }
+        #console { height: 100px; background: #050505; border-top: 1px solid #333; padding: 10px; overflow-y: auto; font-size: 11px; color: #aaa; }
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 15px; background: #1a1a1a; }
         button { padding: 18px; font-weight: bold; font-family: monospace; border: none; border-radius: 8px; cursor: pointer; font-size: 1rem; }
         #start-btn { background: #0f0; color: #000; }
         #stop-btn { background: #400; color: #f44; border: 1px solid #f44; }
         button:disabled { opacity: 0.2; filter: grayscale(1); }
-        
-        /* Custom Map Style to match your UI */
-        .leaflet-container { background: #000 !important; }
         .dark-tiles { filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%); }
-
         @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0.2; } 100% { opacity: 1; } }
     </style>
 </head>
 <body id="app">
     <div id="header">
-        <div><span class="signal"></span><b id="status">OFFLINE</b></div>
+        <div><span class="signal"></span><b id="status">IDLE</b></div>
         <div>PTS: <span id="count">0</span></div>
     </div>
-
     <div id="map"></div>
-
-    <div id="console">> READY. CONNECT VIA HTTPS.</div>
-
+    <div id="console">> SYSTEM READY. CSV MODE ENABLED.</div>
     <div class="controls">
-        <button id="start-btn">START TRACKING</button>
-        <button id="stop-btn" disabled>STOP & SAVE</button>
+        <button id="start-btn">START LOG</button>
+        <button id="stop-btn" disabled>STOP & EXPORT</button>
     </div>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-
     <script>
-        let map, polyline, watchId, marker;
+        let map, polyline, logInterval, lastPos = { lat: 0, lng: 0, acc: 0 };
         let points = [];
         const logBox = document.getElementById('console');
 
         function initMap() {
-            // Initialize Leaflet map
-            map = L.map('map', {
-                zoomControl: false,
-                attributionControl: false
-            }).setView([0, 0], 2);
-
-            // Using OpenStreetMap tiles with a CSS filter for the "Dark/Matrix" look
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                className: 'dark-tiles'
-            }).addTo(map);
-
-            // Initialize Polyline
-            polyline = L.polyline([], {
-                color: '#0f0',
-                weight: 3,
-                opacity: 0.8,
-                smoothFactor: 1
-            }).addTo(map);
-            
-            addLog("MAP INITIALIZED");
+            map = L.map('map', { zoomControl: false, attributionControl: false }).setView([0, 0], 2);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { className: 'dark-tiles' }).addTo(map);
+            polyline = L.polyline([], { color: '#0f0', weight: 2 }).addTo(map);
         }
 
         function addLog(msg) {
@@ -82,60 +51,62 @@
             logBox.scrollTop = logBox.scrollHeight;
         }
 
+        // Constant background watch to update the "lastPos" variable
+        navigator.geolocation.watchPosition((p) => {
+            lastPos = { 
+                lat: p.coords.latitude, 
+                lng: p.coords.longitude, 
+                acc: p.coords.accuracy,
+                alt: p.coords.altitude || 0
+            };
+        }, null, { enableHighAccuracy: true });
+
         document.getElementById('start-btn').onclick = () => {
-            addLog("Searching for GPS signal...");
-            
-            watchId = navigator.geolocation.watchPosition((p) => {
-                document.getElementById('app').classList.add('active');
-                document.getElementById('status').innerText = "LOGGING";
-                
-                const lat = p.coords.latitude;
-                const lng = p.coords.longitude;
-                const pos = [lat, lng];
-                
-                // Add to internal data
-                points.push({ lat, lng, acc: p.coords.accuracy, time: new Date().toISOString() });
-                document.getElementById('count').innerText = points.length;
+            points = [];
+            document.getElementById('app').classList.add('active');
+            document.getElementById('status').innerText = "RECORDING";
+            addLog("HIGH-FREQ CAPTURE STARTED...");
 
-                // Update Map & Path
-                polyline.addLatLng(pos);
-                map.setView(pos, 18);
+            // Capture every 100ms (Adjust this number for true ms capture)
+            logInterval = setInterval(() => {
+                if (lastPos.lat !== 0) {
+                    const timestamp = new Date().getTime();
+                    const isoTime = new Date().toISOString();
+                    
+                    points.push([timestamp, isoTime, lastPos.lat, lastPos.lng, lastPos.alt, lastPos.acc]);
+                    document.getElementById('count').innerText = points.length;
 
-                // Add/Move Marker
-                if (!marker) {
-                    marker = L.circleMarker(pos, { color: '#0f0', radius: 5 }).addTo(map);
-                } else {
-                    marker.setLatLng(pos);
+                    // Map UI updates (Throttle these for performance)
+                    if (points.length % 10 === 0) {
+                        polyline.addLatLng([lastPos.lat, lastPos.lng]);
+                        map.panTo([lastPos.lat, lastPos.lng]);
+                    }
                 }
-
-                addLog(`RECV: ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
-            }, (e) => {
-                addLog("GPS ERROR: " + e.message);
-                // Prompt user about HTTPS if it's a Permission Denied error on some browsers
-                if(e.code === 1) addLog("CHECK PERMISSIONS / HTTPS");
-            }, { 
-                enableHighAccuracy: true, 
-                maximumAge: 0,
-                timeout: 10000 
-            });
+            }, 100); 
 
             document.getElementById('start-btn').disabled = true;
             document.getElementById('stop-btn').disabled = false;
         };
 
         document.getElementById('stop-btn').onclick = () => {
-            if (watchId) navigator.geolocation.clearWatch(watchId);
+            clearInterval(logInterval);
             document.getElementById('app').classList.remove('active');
-            document.getElementById('status').innerText = "SAVED";
+            document.getElementById('status').innerText = "COMPLETE";
             
             if (points.length > 0) {
-                const blob = new Blob([JSON.stringify(points, null, 2)], { type: "application/json" });
+                // Convert to CSV
+                let csvContent = "timestamp_ms,datetime,latitude,longitude,altitude,accuracy\n";
+                points.forEach(row => {
+                    csvContent += row.join(",") + "\n";
+                });
+
+                const blob = new Blob([csvContent], { type: "text/csv" });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement("a");
                 a.href = url;
-                a.download = `gps_log_${Date.now()}.json`;
+                a.download = `gps_data_${Date.now()}.csv`;
                 a.click();
-                addLog("Log saved as JSON.");
+                addLog("CSV EXPORTED SUCCESSFULLY.");
             }
             document.getElementById('start-btn').disabled = false;
             document.getElementById('stop-btn').disabled = true;
@@ -145,150 +116,4 @@
     </script>
 </body>
 </html>
-<!DOCTYPE html>
-<html>
-<head>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>GPS Cloud Mapper</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <style>
-        body { font-family: monospace; background: #000; color: #0f0; padding: 0; margin: 0; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-        #header { background: #1a1a1a; padding: 15px; border-bottom: 2px solid #0f0; display: flex; justify-content: space-between; align-items: center; z-index: 1000; }
-        
-        /* Map Container */
-        #map { flex: 1; width: 100%; background: #111; }
 
-        /* Status UI */
-        .signal { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #333; margin-right: 8px; }
-        .active .signal { background: #0f0; box-shadow: 0 0 10px #0f0; animation: blink 1s infinite; }
-        
-        #console { height: 100px; background: #050505; border-top: 1px solid #333; padding: 10px; overflow-y: auto; font-size: 11px; color: #aaa; z-index: 1000; }
-        
-        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 15px; background: #1a1a1a; z-index: 1000; }
-        button { padding: 18px; font-weight: bold; font-family: monospace; border: none; border-radius: 8px; cursor: pointer; font-size: 1rem; }
-        #start-btn { background: #0f0; color: #000; }
-        #stop-btn { background: #400; color: #f44; border: 1px solid #f44; }
-        button:disabled { opacity: 0.2; filter: grayscale(1); }
-        
-        /* Custom Map Style to match your UI */
-        .leaflet-container { background: #000 !important; }
-        .dark-tiles { filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%); }
-
-        @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0.2; } 100% { opacity: 1; } }
-    </style>
-</head>
-<body id="app">
-    <div id="header">
-        <div><span class="signal"></span><b id="status">OFFLINE</b></div>
-        <div>PTS: <span id="count">0</span></div>
-    </div>
-
-    <div id="map"></div>
-
-    <div id="console">> READY. CONNECT VIA HTTPS.</div>
-
-    <div class="controls">
-        <button id="start-btn">START TRACKING</button>
-        <button id="stop-btn" disabled>STOP & SAVE</button>
-    </div>
-
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-
-    <script>
-        let map, polyline, watchId, marker;
-        let points = [];
-        const logBox = document.getElementById('console');
-
-        function initMap() {
-            // Initialize Leaflet map
-            map = L.map('map', {
-                zoomControl: false,
-                attributionControl: false
-            }).setView([0, 0], 2);
-
-            // Using OpenStreetMap tiles with a CSS filter for the "Dark/Matrix" look
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                className: 'dark-tiles'
-            }).addTo(map);
-
-            // Initialize Polyline
-            polyline = L.polyline([], {
-                color: '#0f0',
-                weight: 3,
-                opacity: 0.8,
-                smoothFactor: 1
-            }).addTo(map);
-            
-            addLog("MAP INITIALIZED");
-        }
-
-        function addLog(msg) {
-            const div = document.createElement('div');
-            div.textContent = `> ${msg}`;
-            logBox.appendChild(div);
-            logBox.scrollTop = logBox.scrollHeight;
-        }
-
-        document.getElementById('start-btn').onclick = () => {
-            addLog("Searching for GPS signal...");
-            
-            watchId = navigator.geolocation.watchPosition((p) => {
-                document.getElementById('app').classList.add('active');
-                document.getElementById('status').innerText = "LOGGING";
-                
-                const lat = p.coords.latitude;
-                const lng = p.coords.longitude;
-                const pos = [lat, lng];
-                
-                // Add to internal data
-                points.push({ lat, lng, acc: p.coords.accuracy, time: new Date().toISOString() });
-                document.getElementById('count').innerText = points.length;
-
-                // Update Map & Path
-                polyline.addLatLng(pos);
-                map.setView(pos, 18);
-
-                // Add/Move Marker
-                if (!marker) {
-                    marker = L.circleMarker(pos, { color: '#0f0', radius: 5 }).addTo(map);
-                } else {
-                    marker.setLatLng(pos);
-                }
-
-                addLog(`RECV: ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
-            }, (e) => {
-                addLog("GPS ERROR: " + e.message);
-                // Prompt user about HTTPS if it's a Permission Denied error on some browsers
-                if(e.code === 1) addLog("CHECK PERMISSIONS / HTTPS");
-            }, { 
-                enableHighAccuracy: true, 
-                maximumAge: 0,
-                timeout: 10000 
-            });
-
-            document.getElementById('start-btn').disabled = true;
-            document.getElementById('stop-btn').disabled = false;
-        };
-
-        document.getElementById('stop-btn').onclick = () => {
-            if (watchId) navigator.geolocation.clearWatch(watchId);
-            document.getElementById('app').classList.remove('active');
-            document.getElementById('status').innerText = "SAVED";
-            
-            if (points.length > 0) {
-                const blob = new Blob([JSON.stringify(points, null, 2)], { type: "application/json" });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = `gps_log_${Date.now()}.json`;
-                a.click();
-                addLog("Log saved as JSON.");
-            }
-            document.getElementById('start-btn').disabled = false;
-            document.getElementById('stop-btn').disabled = true;
-        };
-
-        window.onload = initMap;
-    </script>
-</body>
-</html>
